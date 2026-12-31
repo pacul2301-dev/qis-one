@@ -4,10 +4,11 @@
  * ========================================================================== */
 (function (W, D) {
   'use strict';
-  var CFG = W.CONFIG || {};
+  var CFG = W.CONFIG || {}; CFG.VERSI = '2.0.0';
 
   /* ---------- 1. Alat bantu ---------- */
   var BLN = ['Jan', 'Feb', 'Mar', 'Apr', 'Mei', 'Jun', 'Jul', 'Agu', 'Sep', 'Okt', 'Nov', 'Des'];
+  var BLNP = ['Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni', 'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember'];
   var ESC = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
   var fN = new Intl.NumberFormat('id-ID', { maximumFractionDigits: 3 }), fR = new Intl.NumberFormat('id-ID', { maximumFractionDigits: 0 }), f1 = new Intl.NumberFormat('id-ID', { maximumFractionDigits: 1 }), f2 = new Intl.NumberFormat('id-ID', { maximumFractionDigits: 2 });
   var U = {
@@ -26,6 +27,9 @@
     tambah: function (t, n) { var d = new Date(t + 'T12:00:00Z'); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); },
     selisih: function (a, b) { return Math.round((new Date(String(b).slice(0, 10) + 'T12:00:00Z') - new Date(String(a).slice(0, 10) + 'T12:00:00Z')) / 864e5); },
     lalu: function (t) { var n = U.selisih(t, U.hari()); return n <= 0 ? 'Hari ini' : n === 1 ? 'Kemarin' : n + ' hari lalu'; },
+    bulan: function (b, n) { var y = +b.slice(0, 4), m = +b.slice(5, 7) - 1 + (n || 0), d = new Date(Date.UTC(y, m, 15)); return d.toISOString().slice(0, 7); },
+    blnP: function (b) { b = String(b || ''); return /^\d{4}-\d{2}/.test(b) ? BLNP[+b.slice(5, 7) - 1] + ' ' + b.slice(0, 4) : b; },
+    jam: function (m) { m = Math.round(Number(m) || 0); return m ? (m >= 60 ? Math.floor(m / 60) + ' jam' + (m % 60 ? ' ' + m % 60 + ' mnt' : '') : m + ' mnt') : '–'; },
     angka: function (s) { if (typeof s === 'number') return s; s = String(s || '').replace(/[^\d.,-]/g, ''); if (s.indexOf(',') > -1) s = s.replace(/\./g, '').replace(',', '.'); else if (/\.\d{3}(\.|$)/.test(s)) s = s.replace(/\./g, ''); return parseFloat(s) || 0; },
     inisial: function (n) { var p = String(n || '?').trim().split(/\s+/); return ((p[0] || '?')[0] + (p[1] ? p[1][0] : '')).toUpperCase(); },
     acak: function () { return (W.crypto && crypto.randomUUID) ? crypto.randomUUID() : 'k' + Date.now().toString(36) + Math.random().toString(36).slice(2, 12); },
@@ -149,11 +153,12 @@
 
   /* ---------- 5. Data rujukan (nama item, vendor, customer, …) ---------- */
   var Ref = {
-    _s: null, m: {},
+    _s: null, m: {}, x: {},
+    pasang: function (k, rows, pk) { this.x[k] = { a: rows, p: U.peta(rows, pk) }; },   /* sumber tambahan milik satu halaman (aset, akun) */
     muat: function () { var e = Data.c['ref.semua|{}']; if (!e || this._s === e.d) return; this._s = e.d; var m = {}, pk = { item: 'Item_ID', vendor: 'Vendor_ID', customer: 'Customer_ID', mesin: 'Mesin_ID', gudang: 'Gudang_ID', cost_center: 'Cost_Center_ID', project: 'Project_ID', user: 'User_ID', karyawan: 'Employee_ID' }; Object.keys(pk).forEach(function (k) { var a = U.obj(e.d[k]); m[k] = { a: a, p: U.peta(a, pk[k]) }; }); this.m = m; },
-    semua: function (k) { this.muat(); return this.m[k] ? this.m[k].a : []; },
-    get: function (k, id) { this.muat(); return (this.m[k] && this.m[k].p[id]) || null; },
-    nama: function (k, id) { if (!id) return ''; var r = this.get(k, id); if (!r) return id; return k === 'item' ? r.Nama_Item : k === 'vendor' ? r.Nama_Vendor : k === 'customer' ? r.Nama_Customer : k === 'mesin' ? r.Kode_Mesin : k === 'gudang' ? r.Nama_Gudang : k === 'cost_center' ? r.Nama : k === 'project' ? r.No_Project : k === 'user' ? r.Nama_Lengkap : r.Nama || id; },
+    semua: function (k) { this.muat(); var s = this.m[k] || this.x[k]; return s ? s.a : []; },
+    get: function (k, id) { this.muat(); var s = this.m[k] || this.x[k]; return (s && s.p[id]) || null; },
+    nama: function (k, id) { if (!id) return ''; var r = this.get(k, id); if (!r) return id; return k === 'item' ? r.Nama_Item : k === 'vendor' ? r.Nama_Vendor : k === 'customer' ? r.Nama_Customer : k === 'mesin' ? r.Kode_Mesin : k === 'gudang' ? r.Nama_Gudang : k === 'cost_center' ? r.Nama : k === 'project' ? r.No_Project : k === 'user' ? r.Nama_Lengkap : k === 'aset' ? r.Kode_Aset + ' — ' + r.Nama_Aset : k === 'akun' ? r.Kode_Akun + ' ' + r.Nama_Akun : r.Nama || id; },
     kode: function (id) { var r = this.get('item', id); return r ? r.Kode_Item : id || ''; },
     item: function (id) { var r = this.get('item', id); return r ? r.Kode_Item + ' — ' + r.Nama_Item : id || ''; }
   };
@@ -211,7 +216,7 @@
     },
     _satu: function (x) {
       var self = this, foto = Promise.resolve(); if (x.foto && x.foto.length) foto = x.foto.reduce(function (p, f, i) { return p.then(function () { if (f.id) return; return T('berkas.unggah', { nama: f.nama, mime: f.mime, b64: f.b64, fitur: x.fitur || 'produksi' }, { diam: true, kunci: x.id + '-f' + i }).then(function (r) { x.foto[i] = { id: r.id, nama: r.nama }; return self.ubah(x); }); }); }, Promise.resolve());
-      return foto.then(function () { var isi = Object.assign({}, x.isi, { kunci: x.id, waktu: x.waktu }); if (x.foto) isi.foto = x.foto; return T(x.aksi, isi, { diam: true, kunci: x.id, sesudah: [['pabrik.data', {}]] }); }).then(function () { return self.buang(x.id).then(function () { Router.segarkanDiam(); }); }, function (er) { if (er.code === 'JARINGAN' || er.code === 'SERVER_BUSY' || er.code === 'AUTH_REQUIRED') throw er; x.galat = er.message; return self.ubah(x).then(function () { W.CC.UI.toast('Laporan ditolak server: ' + er.message, 'bahaya', { tetap: true }); }); });
+      return foto.then(function () { var isi = Object.assign({}, x.isi, { kunci: x.id, waktu: x.waktu }); if (x.foto) isi.foto = x.foto; return T(x.aksi, isi, { diam: true, kunci: x.id, sesudah: x.sesudah || [['pabrik.data', {}]] }); }).then(function () { return self.buang(x.id).then(function () { Router.segarkanDiam(); }); }, function (er) { if (er.code === 'JARINGAN' || er.code === 'SERVER_BUSY' || er.code === 'AUTH_REQUIRED') throw er; x.galat = er.message; return self.ubah(x).then(function () { W.CC.UI.toast('Laporan ditolak server: ' + er.message, 'bahaya', { tetap: true }); }); });
     }
   };
   W.addEventListener('online', function () { D.documentElement.classList.remove('offline'); Antre.kuras(); Data.basikan(); Router.segarkanDiam(); }); W.addEventListener('offline', function () { D.documentElement.classList.add('offline'); });
