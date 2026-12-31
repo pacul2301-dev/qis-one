@@ -9,7 +9,7 @@ window.DemoBackend = function (G) {
  * jenis dokumen, dan pengaturan bawaan. Tidak ada rahasia di berkas ini:
  * semua rahasia ada di Script Properties (lihat Sistem.gs & Inti.gs).
  * ========================================================================== */
-var APP_VERSION = '2.0.0';
+var APP_VERSION = '2.1.0';
 var APP_NAMA = 'QIS ONE';
 var SESI_JAM = 8;                 // F-01: sesi berakhir setelah 8 jam tidak aktif
 var BATAS_GAGAL_LOGIN = 5;        // akun terkunci sementara
@@ -106,7 +106,7 @@ var SKEMA = {
   ATK_Detail: ['HR_GA', 'Detail_ID', 'ATK_ID Item_ID Qty:n Satuan Harga:n Jumlah:n Qty_Beri:n Hapus', {}],
   Legalitas: ['HR_GA', 'Legal_ID', 'Jenis Nama Nomor Instansi Tgl_Terbit Tgl_Berakhir Ingatkan_Hari:n PIC_ID Dokumen:j Catatan Status', { jejak: 1 }],
   /* DB_SYSTEM */
-  Users: ['SYSTEM', 'User_ID', 'Username Email Telepon Nama_Lengkap Password_Hash Salt Role_ID Departemen Employee_ID Status Login_Terakhir Gagal_Login:n Kunci_Sampai Harus_Ganti_Sandi:b Sesi_Rev:n', { jejak: 1 }],
+  Users: ['SYSTEM', 'User_ID', 'Username Email Telepon Nama_Lengkap Password_Hash Salt Role_ID Departemen Employee_ID Status Login_Terakhir Gagal_Login:n Kunci_Sampai Harus_Ganti_Sandi:b Sesi_Rev:n Google_ID', { jejak: 1 }],
   Roles: ['SYSTEM', 'Role_ID', 'Nama_Role Mode Dasbor Keterangan Status', { jejak: 1 }],
   Akses_Matrix: ['SYSTEM', 'Akses_ID', 'Role_ID Fitur Hak Lingkup', {}],
   Approval_Rules: ['SYSTEM', 'Rule_ID', 'Jenis_Dokumen Kondisi_Field Operator Nilai_Batas:n Urutan_1 Urutan_2 Urutan_3 Urut:n Aktif:b', { jejak: 1 }],
@@ -365,8 +365,8 @@ function jalankan_(req) {
       sesi = bacaToken_(req.token);
       var u = sesi ? DB.get('Users', sesi.u) : null;
       if (!u || u.Status !== 'Aktif' || Number(u.Sesi_Rev || 0) !== Number(sesi.r || 0)) throw galat_('AUTH_REQUIRED', 'Sesi berakhir. Silakan masuk lagi.');
-      ctx.u = u; ctx.hak = hakEfektif_(u);
-      if (u.Harus_Ganti_Sandi && nama.indexOf('auth.') !== 0) throw galat_('GANTI_SANDI', 'Ganti kata sandi Anda terlebih dahulu.');
+      ctx.u = u; ctx.hak = hakEfektif_(u); ctx.google = !!sesi.g;
+      if (u.Harus_Ganti_Sandi && !ctx.google && nama.indexOf('auth.') !== 0) throw galat_('GANTI_SANDI', 'Ganti kata sandi Anda terlebih dahulu.');
       cekHak_(ctx, a);
     }
     var res, kunci = null;
@@ -390,7 +390,7 @@ function jalankan_(req) {
 }
 function bubuhiToken_(res, sesi) {                                  // sesi bergeser: diperbarui bila sudah > 10 menit
   if (!sesi || Date.now() - sesi.i < 600000) return res;
-  var r = Object.assign({}, res); r.tokenBaru = buatToken_(sesi.u, sesi.r); return r;
+  var r = Object.assign({}, res); r.tokenBaru = buatToken_(sesi.u, sesi.r, sesi.g); return r;
 }
 /* Tulis aman diulang: permintaan dengan _kunci sama dijalankan paling banyak sekali. */
 function tulisIdempoten_(ctx, a, p) {
@@ -609,8 +609,8 @@ function hashSandi_(sandi, salt) {                                   // hash ite
 }
 function samaAman_(a, b) { a = String(a); b = String(b); if (a.length !== b.length) return false; var r = 0; for (var i = 0; i < a.length; i++) r |= a.charCodeAt(i) ^ b.charCodeAt(i); return r === 0; }
 function samarkan_(v) { v = String(v || ''); return !v ? '' : v.length <= 8 ? '••••••' : v.slice(0, 4) + '••••••' + v.slice(-3); }
-function buatToken_(uid, rev) {
-  var t = Date.now(), b = Utilities.base64EncodeWebSafe(JSON.stringify({ u: uid, r: Number(rev || 0), i: t, x: t + SESI_JAM * 3600e3 })).replace(/=+$/, '');
+function buatToken_(uid, rev, google) {                                // g = sesi ini masuk lewat Google
+  var t = Date.now(), o = { u: uid, r: Number(rev || 0), i: t, x: t + SESI_JAM * 3600e3 }; if (google) o.g = 1; var b = Utilities.base64EncodeWebSafe(JSON.stringify(o)).replace(/=+$/, '');
   return b + '.' + hmac_(b, 'SESSION_SECRET');
 }
 function bacaToken_(t) {
@@ -840,12 +840,19 @@ function selesaiApproval_(ctx, jenis, row) {
 function aksiAuth_() {
   return {
     'auth.login': { publik: true, tulis: true, luar: true, fn: masukAkun_ },
+    'auth.config': { publik: true, cache: false, fn: function () { return { google: prop_('GOOGLE_CLIENT_ID') }; } },
+    'auth.google': { publik: true, tulis: true, luar: true, fn: masukGoogle_ },
+    'auth.googleHubung': { tulis: true, luar: true, fn: hubungGoogle_ },
+    'google.setelan': { f: 'pengaturan', cache: false, fn: setelanGoogle_ },
+    'google.simpan': { f: 'pengaturan', h: 'U', tulis: true, fn: simpanGoogle_ },
     'auth.lupa': { publik: true, tulis: true, fn: lupaSandi_ },
     'auth.boot': { cache: false, fn: boot_ },
     'auth.gantiSandi': { tulis: true, fn: gantiSandi_ },
     'auth.keluarSemua': { tulis: true, fn: function (ctx) { DB.ubah('Users', ctx.u.User_ID, { Sesi_Rev: num_(ctx.u.Sesi_Rev) + 1 }, ctx); return true; } },
-    'user.list': { f: 'pengaturan', fn: function () { return ringkas_(DB.all('Users').map(function (u) { var o = Object.assign({}, u); o.Terkunci = u.Kunci_Sampai && u.Kunci_Sampai > kini_() ? 1 : 0; return o; }), 'User_ID Username Nama_Lengkap Email Telepon Role_ID Departemen Employee_ID Status Login_Terakhir Terkunci Diubah_Pada'); } },
+    'user.list': { f: 'pengaturan', fn: function () { return ringkas_(DB.all('Users').map(function (u) { var o = Object.assign({}, u); o.Terkunci = u.Kunci_Sampai && u.Kunci_Sampai > kini_() ? 1 : 0; o.Google = u.Google_ID ? 1 : 0; return o; }), 'User_ID Username Nama_Lengkap Email Telepon Role_ID Departemen Employee_ID Status Login_Terakhir Terkunci Google Diubah_Pada'); } },
     'user.simpan': { f: 'pengaturan', h: 'TU', tulis: true, fn: simpanUser_ },
+    'user.hubungkan': { f: 'pengaturan', h: 'U', tulis: true, fn: hubungkanUser_ },
+    'user.mintaHubung': { tulis: true, fn: mintaHubung_ },
     'user.resetSandi': { f: 'pengaturan', h: 'U', tulis: true, fn: resetSandiUser_ },
     'role.list': { f: 'pengaturan', fn: function () { return { role: DB.all('Roles'), matriks: DB.all('Akses_Matrix'), fitur: FITUR.map(function (f) { return [f[0], f[1], f[2]]; }) }; } },
     'role.simpan': { f: 'pengaturan', h: 'TU', tulis: true, fn: simpanRole_ },
@@ -872,11 +879,76 @@ function masukAkun_(ctx, p) {
       flush_();
       throw galat_('LOGIN', kunci ? 'Akun terkunci ' + MENIT_KUNCI + ' menit karena terlalu banyak percobaan.' : PESAN_LOGIN + ' Sisa ' + (BATAS_GAGAL_LOGIN - g) + ' percobaan.');
     }
-    if (u.Status !== 'Aktif') throw galat_('LOGIN', 'Akun Anda nonaktif. Hubungi Super Admin.');
-    var baru = DB.ubah('Users', u.User_ID, { Login_Terakhir: kini_(), Gagal_Login: 0, Kunci_Sampai: '' }, null, true);
-    audit_(ctx, 'Login', 'Masuk', u.Username);
-    var pf = profil_(baru); return { token: buatToken_(u.User_ID, baru.Sesi_Rev), me: pf, awal: { EKSEKUTIF: [['dasbor.eksekutif', {}]], DEPARTEMEN: [['dasbor.departemen', {}]], STAF: [['dasbor.staf', {}]], PABRIK: [['pabrik.data', {}]], SISTEM: [['sistem.sehat', {}]] }[pf.dasbor] || [] };
+    return masukkan_(ctx, u, {}, false);
   });
+}
+/* Bagian akhir login, sama untuk kata sandi dan Google. Dipanggil di dalam kunci. */
+function masukkan_(ctx, u, ubah, google) {
+  if (u.Status !== 'Aktif') throw galat_('LOGIN', 'Akun Anda nonaktif. Hubungi Super Admin.');
+  ctx.u = u; var baru = DB.ubah('Users', u.User_ID, Object.assign({ Login_Terakhir: kini_(), Gagal_Login: 0, Kunci_Sampai: '' }, ubah), null, true);
+  audit_(ctx, 'Login', google ? 'Masuk dengan Google' : 'Masuk', u.Username); var pf = profil_(baru, google);
+  return { token: buatToken_(u.User_ID, baru.Sesi_Rev, google), me: pf, awal: { EKSEKUTIF: [['dasbor.eksekutif', {}]], DEPARTEMEN: [['dasbor.departemen', {}]], STAF: [['dasbor.staf', {}]], PABRIK: [['pabrik.data', {}]], SISTEM: [['sistem.sehat', {}]] }[pf.dasbor] || [] };
+}
+
+/* ---------- Masuk dengan Google ----------
+ * Browser mengirim ID token dari Google. Keasliannya diperiksa server Google (tokeninfo), lalu isinya diperiksa lagi di sini:
+ * dibuat untuk Client ID kita, penerbitnya Google, belum kedaluwarsa, email terverifikasi, dan belum pernah dipakai.
+ * Akun QIS ONE dikenali lewat Google_ID (nomor akun Google yang tidak pernah berubah). Email hanya dipakai saat pertama kali. */
+function periksaGoogle_(kred) {
+  var klien = prop_('GOOGLE_CLIENT_ID'), t = String(kred || ''), b = t.split('.'), o = null, c = CacheService.getScriptCache(), salah = function (m) { return galat_('LOGIN', m || 'Masuk dengan Google gagal. Coba lagi.'); };
+  if (!klien) throw salah('Masuk dengan Google belum diaktifkan. Pakai nama pengguna dan kata sandi.');
+  if (t.length > 4096 || b.length !== 3) throw salah();
+  try { var s = b[1]; while (s.length % 4) s += '='; o = JSON.parse(Utilities.newBlob(Utilities.base64DecodeWebSafe(s)).getDataAsString()); } catch (e) { throw salah(); }
+  var sesuai = function (x) { return x && x.aud === klien && /^(https:\/\/)?accounts\.google\.com$/.test(String(x.iss)) && Number(x.exp) * 1000 > Date.now() && /^\d{5,40}$/.test(String(x.sub)) && String(x.email_verified) === 'true' && /@/.test(String(x.email)); };
+  if (!sesuai(o)) throw salah(o && o.aud !== klien ? 'Client ID di Pengaturan tidak sama dengan yang dipakai tombol Google. Muat ulang halaman, lalu coba lagi.' : '');   // ditolak sebelum memakai kuota UrlFetch
+  var pakai = 'gtok_' + hashPendek_(t), menit = 'gmnt_' + Math.floor(Date.now() / 60000), n = (+c.get(menit) || 0) + 1; if (c.get(pakai)) throw salah('Izin masuk ini sudah dipakai. Tekan tombol Google sekali lagi.'); if (n > 120) throw salah('Terlalu banyak permintaan. Tunggu satu menit.'); c.put(menit, String(n), 120);
+  var r, j = null; try { r = UrlFetchApp.fetch('https://oauth2.googleapis.com/tokeninfo?id_token=' + encodeURIComponent(t), { muteHttpExceptions: true }); if (r.getResponseCode() === 200) j = JSON.parse(r.getContentText()); } catch (e) { r = null; }
+  if (!r || r.getResponseCode() >= 500) throw salah('Layanan Google tidak bisa dihubungi. Pakai kata sandi dulu.');
+  if (!sesuai(j) || j.sub !== o.sub) throw salah();
+  var dom = String(prop_('GOOGLE_DOMAIN')).toLowerCase(), hd = String(j.hd || '').toLowerCase(), em = String(j.email).trim().toLowerCase(); if (dom && hd !== dom) throw salah('Gunakan akun Google @' + dom + '.');
+  return { sub: String(j.sub), email: em, resmi: !!hd || /@gmail\.com$/.test(em), habis: function () { c.put(pakai, '1', 4000); } };
+}
+function masukGoogle_(ctx, p) {
+  var g = periksaGoogle_(p.kredensial), u = DB.satu('Users', function (r) { return r.Google_ID === g.sub; });
+  if (!u) {
+    var m = DB.cari('Users', function (r) { return r.Status === 'Aktif' && r.Email.trim().toLowerCase() === g.email; });
+    if (!m.length) throw galat_('LOGIN', 'Email ' + g.email + ' belum terdaftar. Minta Super Admin mengisi email ini di data pengguna Anda.');
+    if (m.length > 1) throw galat_('LOGIN', 'Email ' + g.email + ' dipakai ' + m.length + ' akun. Minta Super Admin menyisakan satu.');
+    u = m[0]; if (u.Google_ID) throw galat_('LOGIN', 'Akun ini terhubung ke akun Google lain. Masuk dengan kata sandi, lalu ganti lewat menu profil.');
+    if (!g.resmi) throw galat_('LOGIN', 'Untuk email ini, masuk dulu dengan kata sandi, lalu pilih Hubungkan akun Google di menu profil.');   // Google bukan pengelola alamat email ini
+  }
+  return kunci_(function () { var h = masukkan_(ctx, DB.get('Users', u.User_ID), { Google_ID: g.sub }, true); g.habis(); return h; });
+}
+/* Menghubungkan akun Google sendiri, setelah kata sandi dicek ulang. */
+function hubungGoogle_(ctx, p) {
+  var u = ctx.u, c = CacheService.getScriptCache(), k = 'ghub_' + u.User_ID, n = +c.get(k) || 0; if (n >= BATAS_GAGAL_LOGIN) throw galat_('LOGIN', 'Terlalu banyak percobaan. Coba lagi ' + MENIT_KUNCI + ' menit lagi.');
+  if (!samaAman_(hashSandi_(p.sandi, u.Salt), u.Password_Hash)) { c.put(k, String(n + 1), MENIT_KUNCI * 60); throw tolak_('sandi', 'Kata sandi salah.'); }
+  var g = periksaGoogle_(p.kredensial); if (DB.satu('Users', function (r) { return r.Google_ID === g.sub && r.User_ID !== u.User_ID; })) throw galat_('KONFLIK', 'Akun Google ' + g.email + ' sudah dipakai pengguna lain.');
+  return kunci_(function () { DB.ubah('Users', u.User_ID, { Google_ID: g.sub }, ctx); audit_(ctx, 'Ubah', 'Akun Google', u.Username, null, { Email_Google: g.email }); g.habis(); return { email: g.email }; });
+}
+function setelanGoogle_() { var a = DB.cari('Users', function (u) { return u.Status === 'Aktif'; }); return { klien: prop_('GOOGLE_CLIENT_ID'), domain: prop_('GOOGLE_DOMAIN'), aktif: a.length, email: a.filter(function (u) { return u.Email; }).length, terhubung: a.filter(function (u) { return u.Google_ID; }).length }; }
+function simpanGoogle_(ctx, p) {
+  var k = String(p.klien || '').trim(), d = String(p.domain || '').trim().toLowerCase().replace(/^@/, ''), l = setelanGoogle_();
+  if (k && !/^[\w-]+\.apps\.googleusercontent\.com$/.test(k)) throw tolak_('klien', 'Client ID berakhiran .apps.googleusercontent.com. Pastikan bukan Client Secret yang ditempel.');
+  if (d && (!/^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(d) || d === 'gmail.com')) throw tolak_('domain', 'Isi domain Google Workspace, misalnya perusahaan.co.id. Kosongkan bila memakai Gmail biasa.');
+  setProp_('GOOGLE_CLIENT_ID', k); setProp_('GOOGLE_DOMAIN', d); audit_(ctx, 'Ubah', 'Masuk dengan Google', '', { Client_ID: l.klien, Domain: l.domain }, { Client_ID: k, Domain: d }); return true;
+}
+
+/* ---------- Pengguna ↔ data karyawan (untuk absen, cuti, slip gaji) ---------- */
+function hubungkanUser_(ctx, p) {
+  var n = 0; if (p.baru) {
+    var u = DB.get('Users', p.User_ID || ctx.u.User_ID); if (!u) throw galat_('TIDAK_ADA', 'Pengguna tidak ditemukan.'); if (u.Employee_ID && DB.get('Employee', u.Employee_ID)) throw galat_('KONFLIK', u.Nama_Lengkap + ' sudah terhubung ke data karyawan.');
+    p.pasang = [[u.User_ID, simpanMaster_(ctx, 'karyawan', { NIK: p.NIK, Nama: p.Nama || u.Nama_Lengkap, Departemen: u.Departemen, Jabatan: p.Jabatan, Telepon: u.Telepon, Email: u.Email }).id]];
+  }
+  (p.pasang || []).slice(0, 500).forEach(function (x) {
+    var u = DB.get('Users', x[0] === '@saya' ? ctx.u.User_ID : x[0]), e = DB.get('Employee', x[1]); if (!u) throw galat_('TIDAK_ADA', 'Pengguna tidak ditemukan.'); if (!e || e.Status === 'Nonaktif') throw tolak_('Employee_ID', 'Pilih karyawan yang masih aktif.'); if (u.Employee_ID === e.Employee_ID) return;
+    audit_(ctx, 'Ubah', 'Pengguna', u.Username, { Employee_ID: u.Employee_ID }, { Employee_ID: e.Employee_ID }); DB.ubah('Users', u.User_ID, { Employee_ID: e.Employee_ID }, ctx); n++;
+  });
+  return { jumlah: n };
+}
+function mintaHubung_(ctx) {
+  var c = CacheService.getScriptCache(), k = 'mhub_' + ctx.u.User_ID; if (c.get(k)) return true; c.put(k, '1', 21600);
+  DB.all('Users').forEach(function (a) { if (a.Role_ID === 'SUPERADMIN' && a.Status === 'Aktif') lonceng_(a.User_ID, 'Akun belum terhubung ke data karyawan', ctx.u.Nama_Lengkap + ' (' + ctx.u.Username + ') belum bisa absen. Isi Data karyawan di penggunanya.', '#/pengaturan?t=pengguna', 'sistem'); }); return true;
 }
 function lupaSandi_(ctx, p) {
   var un = String(p.username || '').trim().toLowerCase(); if (!un) throw tolak_('username', 'Isi nama pengguna dahulu.');
@@ -885,14 +957,14 @@ function lupaSandi_(ctx, p) {
   if (u) DB.all('Users').forEach(function (a) { if (a.Role_ID === 'SUPERADMIN' && a.Status === 'Aktif') lonceng_(a.User_ID, 'Permintaan reset sandi', u.Nama_Lengkap + ' (' + u.Username + ') lupa kata sandi.', '#/pengaturan?tab=pengguna&cari=' + u.Username, 'sistem'); });
   return true;                                                       // jawaban selalu sama
 }
-function profil_(u) {
+function profil_(u, google) {
   var r = DB.get('Roles', u.Role_ID) || {};
-  return { id: u.User_ID, nama: u.Nama_Lengkap, username: u.Username, email: u.Email, role: u.Role_ID, roleNama: r.Nama_Role || u.Role_ID, mode: r.Mode || 'KANTOR', dasbor: r.Dasbor || 'STAF', dept: u.Departemen, deptNama: DEPT[u.Departemen] || u.Departemen, gantiSandi: !!u.Harus_Ganti_Sandi, emp: u.Employee_ID || '' };
+  return { id: u.User_ID, nama: u.Nama_Lengkap, username: u.Username, email: u.Email, role: u.Role_ID, roleNama: r.Nama_Role || u.Role_ID, mode: r.Mode || 'KANTOR', dasbor: r.Dasbor || 'STAF', dept: u.Departemen, deptNama: DEPT[u.Departemen] || u.Departemen, gantiSandi: !!u.Harus_Ganti_Sandi && !google, emp: u.Employee_ID && DB.get('Employee', u.Employee_ID) ? u.Employee_ID : '', google: u.Google_ID ? 1 : 0 };
 }
 function boot_(ctx) {
   var u = ctx.u, k = {};
   ['NAMA_PERUSAHAAN', 'ALAMAT', 'TELEPON', 'EMAIL', 'NPWP', 'APP_URL', 'PPN_PERSEN', 'TERMIN_HARI', 'SHIFT', 'DAFTAR_SATUAN', 'KODE_DEFECT', 'ALASAN_DOWNTIME', 'AKUN_KAS', 'JENIS_CUTI', 'KATEGORI_ASET', 'PTKP'].forEach(function (x) { k[x] = konfig_(x); });
-  return { me: profil_(u), hak: ctx.hak, kon: k, dept: DEPT, badge: badge_(ctx), hari: hariIni_() };
+  return { me: profil_(u, ctx.google), google: prop_('GOOGLE_CLIENT_ID'), perluSetup: prop_('SETUP_VERSI') !== APP_VERSION && boleh_(ctx, 'pengaturan', 'U') ? APP_VERSION : '', hak: ctx.hak, kon: k, dept: DEPT, badge: badge_(ctx), hari: hariIni_() };
 }
 function badge_(ctx) {
   var b = { notif: 0, approval: 0, qc: 0 };
@@ -918,12 +990,16 @@ function simpanUser_(ctx, p) {
   if (!/^[a-z0-9._-]{3,40}$/.test(r.Username)) throw tolak_('Username', 'Gunakan 3–40 huruf kecil, angka, titik, atau garis.');
   if (!DB.get('Roles', r.Role_ID)) throw tolak_('Role_ID', 'Role tidak dikenal.'); if (!DEPT[r.Departemen]) throw tolak_('Departemen', 'Departemen tidak dikenal.');
   if (DB.satu('Users', function (x) { return x.Username === r.Username && x.User_ID !== id; })) throw tolak_('Username', 'Nama pengguna sudah dipakai.');
+  r.Email = String(r.Email || '').trim(); var em = r.Email.toLowerCase(), asal = id ? DB.get('Users', id) : null; if (em && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(em)) throw tolak_('Email', 'Format email tidak benar.');
+  if (em && (!asal || asal.Email.toLowerCase() !== em)) { var kembar = DB.satu('Users', function (x) { return x.User_ID !== id && x.Status === 'Aktif' && x.Email.toLowerCase() === em; }); if (kembar) throw tolak_('Email', 'Sudah dipakai ' + kembar.Nama_Lengkap + '. Satu email untuk satu pengguna.'); }
+  if (asal && asal.Email.toLowerCase() !== em) r.Google_ID = '';        // email berganti: tautan Google lama dilepas
   if (id) {
     var lama = Object.assign({}, DB.get('Users', id)); cekVersi_(lama, p.ver);
     if (lama.Role_ID === 'SUPERADMIN' && (r.Role_ID !== 'SUPERADMIN' || r.Status !== 'Aktif') && DB.cari('Users', function (x) { return x.Role_ID === 'SUPERADMIN' && x.Status === 'Aktif'; }).length < 2) throw tolak_('Role_ID', 'Harus ada minimal satu Super Admin aktif.');
     if (r.Status !== 'Aktif' || r.Role_ID !== lama.Role_ID) r.Sesi_Rev = num_(lama.Sesi_Rev) + 1;      // sesi lama langsung berakhir
     audit_(ctx, 'Ubah', 'Pengguna', r.Username, lama, DB.ubah('Users', id, r, ctx));
   } else {
+    if (!r.Employee_ID) { var nm = polos_(r.Nama_Lengkap), sm = DB.cari('Employee', function (e) { return e.Status !== 'Nonaktif' && polos_(e.Nama) === nm; }); if (sm.length === 1 && !DB.satu('Users', function (x) { return x.Employee_ID === sm[0].Employee_ID; })) r.Employee_ID = sm[0].Employee_ID; }   // nama sama persis dan belum dipakai: langsung dihubungkan
     sandi = acak_(10) + '7a'; var salt = Utilities.getUuid(); id = idBaru_('USR');
     DB.tambah('Users', Object.assign({ User_ID: id, Salt: salt, Password_Hash: hashSandi_(sandi, salt), Harus_Ganti_Sandi: true, Sesi_Rev: 1 }, r), ctx);
     audit_(ctx, 'Tambah', 'Pengguna', r.Username, null, r);
@@ -3084,7 +3160,11 @@ function setupAplikasi() {
     if (!prop_('SS_' + d)) { var s = SpreadsheetApp.create(DB_NAMA[d]); try { DriveApp.getFileById(s.getId()).moveTo(root); } catch (e) { } P.setProperty('SS_' + d, s.getId()); _PROP = null; }
     var ss = ss_(d); ss.setSpreadsheetTimeZone('Asia/Jakarta'); Object.keys(SKEMA).forEach(function (t) { if (SKEMA[t][0] === d) pastikanTabel_(ss, t); }); ss.getSheets().forEach(function (sh) { if (!SKEMA[sh.getName()] && /^(Sheet|Lembar)\s?1$/i.test(sh.getName()) && ss.getSheets().length > 1) ss.deleteSheet(sh); }); Logger.log('   ✔ ' + DB_NAMA[d]);
   });
-  bersihkanCache(); _DB = {}; var sandi = kunci_(isiAwal_);          // kolom baru harus terbaca sebelum data awal diisi pasangPemicu_(); hangatkan_('setup');
+  bersihkanCache(); _DB = {};                                          // kolom baru harus terbaca sebelum data awal diisi
+  var sandi = kunci_(isiAwal_);
+  pasangPemicu_();
+  hangatkan_('setup');
+  kunci_(function () { setProp_('SETUP_VERSI', APP_VERSION); });
   Logger.log('✅ Setup selesai. Folder: ' + root.getUrl());
   if (sandi) { Logger.log('🔐 AKUN ADMIN PERTAMA (catat sekarang, hanya tampil sekali)'); Logger.log('   Nama pengguna : admin'); Logger.log('   Kata sandi    : ' + sandi); Logger.log('   Anda diminta menggantinya saat pertama masuk.'); }
   else Logger.log('ℹ️ Akun admin sudah ada. Lupa sandi? Jalankan resetSandiAdmin.');
@@ -3119,6 +3199,7 @@ function resetSandiAdmin() {
   Logger.log('🔐 Sandi baru — nama pengguna: ' + nama + ' · kata sandi: ' + sandi);
 }
 /* ---------- Pemicu waktu ---------- */
+function pemicuAda_() { try { var a = ScriptApp.getProjectTriggers().map(function (t) { return t.getHandlerFunction(); }); return a.indexOf('pemicuMenit') > -1 && a.indexOf('pemicuHarian') > -1 ? 1 : 0; } catch (e) { return -1; } }
 function pasangPemicu_() {
   var ada = {}; ScriptApp.getProjectTriggers().forEach(function (t) { ada[t.getHandlerFunction()] = 1; });
   if (!ada.pemicuMenit) ScriptApp.newTrigger('pemicuMenit').timeBased().everyMinutes(1).create(); if (!ada.pemicuHarian) ScriptApp.newTrigger('pemicuHarian').timeBased().atHour(1).everyDays(1).inTimezone('Asia/Jakarta').create();
@@ -3160,6 +3241,8 @@ function aksiSistem_() {
     'audit.list': { f: 'audit', cache: false, fn: function (ctx, p) { return ringkas_(ekor_('Audit_Log', 2000).slice().reverse(), 'Log_ID Waktu User_ID Nama_User Aksi Modul Ref_No Data_Sebelum Data_Sesudah'); } },
     'sistem.sehat': { f: 'pengaturan', cache: false, fn: kesehatan_ },
     'sistem.kapasitas': { f: 'pengaturan', h: 'U', tulis: true, luar: true, fn: function () { hitungKapasitas_(); return true; } },
+    'sistem.pemicu': { f: 'pengaturan', h: 'U', tulis: true, luar: true, fn: function (ctx) { pasangPemicu_(); kunci_(function () { audit_(ctx, 'Ubah', 'Pemicu otomatis', 'dipasang'); }); return true; } },
+    'sistem.pasang': { f: 'pengaturan', h: 'U', tulis: true, luar: true, fn: function (ctx) { setupAplikasi(); kunci_(function () { audit_(ctx, 'Ubah', 'Pembaruan aplikasi', 'v' + APP_VERSION); }); return { versi: APP_VERSION }; } },
     'sistem.cache': { f: 'pengaturan', h: 'U', tulis: true, luar: true, fn: function () { var l = LockService.getScriptLock(); l.waitLock(20000); try { return bersihkanCache(); } finally { l.releaseLock(); } } },
     'sistem.backup': { f: 'pengaturan', h: 'U', tulis: true, luar: true, fn: function (ctx) { backupHarian_(); kunci_(function () { audit_(ctx, 'Tambah', 'Backup', hariIni_()); }); return true; } },
     'sistem.arsip': { f: 'pengaturan', h: 'H', tulis: true, luar: true, fn: arsipkan_ },
@@ -3175,7 +3258,7 @@ function kesehatan_() {
   var kap = {}; try { kap = JSON.parse(prop_('KAPASITAS', '{}')); } catch (e) { } if (!kap.d) kap = { t: '', d: Object.keys(DB_NAMA).map(function (d) { return { db: DB_NAMA[d], sel: 0, baris: 0 }; }) };
   var u = DB.cari('Users', function (x) { return x.Status === 'Aktif'; }), on = CacheService.getScriptCache().getAll(u.map(function (x) { return 'on_' + x.User_ID; })), q = DB.all('Notif_Queue'), kuota = 0; try { kuota = MailApp.getRemainingDailyQuota(); } catch (e) { }
   var err = JSON.parse(CacheService.getScriptCache().get('err_antre') || '[]').concat([]), t0 = Date.now(), log = ekor_('Error_Log', 100).concat(err).slice(-60).reverse();
-  return { kapasitas: kap, kuotaEmail: kuota, antrean: q.filter(function (a) { return a.Status === 'Antri' || a.Status === 'Diproses'; }).length, gagal: q.filter(function (a) { return a.Status === 'Gagal'; }).length, aktif: Object.keys(on).length, pengguna: u.length, error: log, backup: prop_('BACKUP_TERAKHIR'), mrp: prop_('MRP_TERAKHIR').split('|')[0], versi: APP_VERSION, arsip: daftarArsip_(), ms: Date.now() - t0 };
+  return { kapasitas: kap, kuotaEmail: kuota, antrean: q.filter(function (a) { return a.Status === 'Antri' || a.Status === 'Diproses'; }).length, gagal: q.filter(function (a) { return a.Status === 'Gagal'; }).length, aktif: Object.keys(on).length, pengguna: u.length, error: log, backup: prop_('BACKUP_TERAKHIR'), mrp: prop_('MRP_TERAKHIR').split('|')[0], versi: APP_VERSION, pemicu: pemicuAda_(), arsip: daftarArsip_(), ms: Date.now() - t0 };
 }
 
 /* ---------- Berkas ---------- */

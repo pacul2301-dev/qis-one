@@ -5,7 +5,7 @@
  * ========================================================================== */
 (function (W) {
   'use strict';
-  var KUNCI = 'qis_demo_db_v3', SANDI = 'Demo2026', env, inst, t = null;
+  var KUNCI = 'qis_demo_db_v4', SANDI = 'Demo2026', env, inst, t = null;
   var AKUN = [['direksi', 'Direksi'], ['mgr.prod', 'Manager Produksi'], ['mgr.scm', 'Manager SCM'], ['mgr.fin', 'Manager Finance'], ['mgr.hr', 'Manager HR'], ['staf.sales', 'Staf Sales'], ['staf.ppic', 'Staf PPIC'], ['staf.fin', 'Staf Finance'], ['staf.hr', 'Staf HR'], ['staf.ga', 'Staf Umum (GA)'], ['operator', 'Operator Produksi'], ['inspektor', 'Inspektor QC'], ['admin', 'Super Admin']];
   /* Jam demo: tanggal mengikuti data contoh (gaji, buku besar, dan hari libur terikat ke bulannya), jam mengikuti
      jam asli. Setelah dibuka pertama kali, hari berjalan maju seperti biasa. */

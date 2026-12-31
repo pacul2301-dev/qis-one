@@ -18,6 +18,7 @@
   /* ---------- Umpan balik ---------- */
   var tw = null;
   function toast(teks, jenis, o) {
+    if (teks === 'Sesi sudah berganti.') return function () { };
     o = o || {}; if (!tw) { tw = D.createElement('div'); tw.className = 'toast-w'; tw.setAttribute('role', 'status'); tw.setAttribute('aria-live', 'polite'); D.body.appendChild(tw); }
     var t = D.createElement('div'); t.className = 'toast ' + (jenis || 'info'); t.innerHTML = ik({ sukses: 'check_circle', bahaya: 'error', peringatan: 'warning' }[jenis] || 'info') + '<span></span>' + (o.tombol ? '<button class="tb kecil" type="button">' + e(o.tombol) + '</button>' : '') + '<button class="ikon-tb" type="button" aria-label="Tutup">' + ik('close') + '</button>'; t.querySelector('span').textContent = teks;
     var hilang = function () { t.classList.add('pergi'); setTimeout(function () { t.remove(); }, 200); }, bs = U.qsa('button', t); if (o.tombol) bs[0].onclick = function () { hilang(); if (o.klik) o.klik(); if (o.ke) CC.Router.ke(o.ke); }; bs[bs.length - 1].onclick = function () { hilang(); if (o.tutup) o.tutup(); };

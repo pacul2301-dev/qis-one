@@ -4,7 +4,7 @@
  * ========================================================================== */
 (function (W, D) {
   'use strict';
-  var CFG = W.CONFIG || {}; CFG.VERSI = '2.0.0';
+  var CFG = W.CONFIG || {}; CFG.VERSI = '2.1.0';
 
   /* ---------- 1. Alat bantu ---------- */
   var BLN = ['Jan', 'Feb', 'Mar', 'Apr', 'Mei', 'Jun', 'Jul', 'Agu', 'Sep', 'Okt', 'Nov', 'Des'];
@@ -50,18 +50,21 @@
   /* ---------- 2. Klien API ---------- */
   function ApiError(code, message, fields) { this.code = code || 'SERVER'; this.message = message || 'Terjadi kesalahan.'; this.fields = fields || null; }
   ApiError.prototype = Object.create(Error.prototype);
+  function basi() { return new ApiError('AUTH_REQUIRED', 'Sesi sudah berganti.'); }                                   /* UI.toast mengabaikan pesan ini */
   var API = {
     token: '', demo: false, putus: false, ms: 0, jumlah: 0,
     dev: function () { var d = LS.get('qis_dev'); if (!d) { d = U.acak(); LS.set('qis_dev', d); } return d; },
     panggil: function (action, payload, o) {
-      o = o || {}; var self = this, req = { action: action, token: this.token, dev: this.dev(), payload: Object.assign({}, payload || {}) };
+      o = o || {}; var self = this, gen = Sesi.gen, req = { action: action, token: this.token, dev: this.dev(), payload: Object.assign({}, payload || {}) };
       if (o.sesudah) req.payload._sesudah = o.sesudah; if (o.tulis) req.payload._kunci = o.kunci || U.acak();
       if (!o.diam) Muat.mulai();
       return this._kirim(req, o, 0).then(function (res) {
-        if (!o.diam) Muat.selesai(); if (res.tokenBaru) { self.token = res.tokenBaru; Sesi.simpanToken(res.tokenBaru); } if (res.ms != null) self.ms = res.ms; if (res.nq > 0) kuras();
+        if (!o.diam) Muat.selesai(); if (gen !== Sesi.gen) throw basi();                                   /* akun sudah berganti: jawaban lama dibuang */
+        if (!res.ok && res.error && res.error.code === 'AUTH_REQUIRED' && Sesi.ada && req.token !== self.token) return self.panggil(action, payload, Object.assign({}, o, { kunci: req.payload._kunci }));   /* token baru saja diganti */
+        if (res.tokenBaru && req.token === self.token) { self.token = res.tokenBaru; Sesi.simpanToken(res.tokenBaru); } if (res.ms != null) self.ms = res.ms; if (res.nq > 0) kuras();
         if (!res.ok) { var er = res.error || {}; if (er.code === 'AUTH_REQUIRED' && Sesi.ada) Sesi.berakhir(er.message); if (er.code === 'GANTI_SANDI') W.CC.paksaGantiSandi && W.CC.paksaGantiSandi(); throw new ApiError(er.code, er.message, er.fields); }
         if (o.tulis && action !== 'notif.kuras' && action !== 'laporan.ekspor') Data.setelahTulis(action, o.sesudah, res.sesudah); return o.lengkap ? res : res.data;
-      }, function (err) { if (!o.diam) Muat.selesai(); throw err instanceof ApiError ? err : new ApiError('JARINGAN', (err && err.message) || 'Koneksi gagal.'); });
+      }, function (err) { if (!o.diam) Muat.selesai(); if (gen !== Sesi.gen) throw basi(); throw err instanceof ApiError ? err : new ApiError('JARINGAN', (err && err.message) || 'Koneksi gagal.'); });
     },
     _kirim: function (req, o, coba) {
       var self = this; this.jumlah++; if (this.demo && W.DemoServer) return W.DemoServer.kirim(req);
@@ -99,7 +102,7 @@
     _kirimAntre: function () {                                         /* semua baca pada tik yang sama → satu 'batch' */
       var q = this.antre; this.antre = null; while (q && q.length) {
         var paket = q.splice(0, 10); if (paket.length === 1) { API.panggil(paket[0].a, paket[0].p, { diam: paket[0].diam }).then(paket[0].ok, paket[0].gagal); continue; }
-        (function (paket) { API.panggil('batch', { calls: paket.map(function (j) { return { action: j.a, payload: j.p }; }) }, { diam: paket.every(function (j) { return j.diam; }) }).then(function (h) { paket.forEach(function (j, i) { var r = h[i] || {}; if (r.tokenBaru) { API.token = r.tokenBaru; Sesi.simpanToken(r.tokenBaru); } if (r.ok) j.ok(r.data); else { if (r.error && r.error.code === 'AUTH_REQUIRED') Sesi.berakhir(r.error.message); j.gagal(new ApiError((r.error || {}).code, (r.error || {}).message)); } }); }, function (er) { paket.forEach(function (j) { j.gagal(er); }); }); })(paket);
+        (function (paket) { var tk = API.token; API.panggil('batch', { calls: paket.map(function (j) { return { action: j.a, payload: j.p }; }) }, { diam: paket.every(function (j) { return j.diam; }) }).then(function (h) { paket.forEach(function (j, i) { var r = h[i] || {}; if (r.tokenBaru && tk === API.token) { API.token = r.tokenBaru; Sesi.simpanToken(r.tokenBaru); } if (r.ok) j.ok(r.data); else { if (r.error && r.error.code === 'AUTH_REQUIRED') { if (Sesi.ada && tk !== API.token) return Data._antre(j.a, j.p, j.diam).then(j.ok, j.gagal); Sesi.berakhir(r.error.message); } j.gagal(new ApiError((r.error || {}).code, (r.error || {}).message)); } }); }, function (er) { paket.forEach(function (j) { j.gagal(er); }); }); })(paket);
       }
     },
     /* Setelah menulis: hasil _sesudah langsung mengisi cache. Data modul yang sama wajib diambil baru;
@@ -125,9 +128,9 @@
   var Kerja = {
     n: 0, dengar: null,
     kirim: function (o) {
-      var self = this, daftarBatal = [].concat(o.optimis ? o.optimis() || [] : []), batal = daftarBatal.length ? function () { daftarBatal.forEach(function (b) { if (typeof b === 'function') b(); }); } : null, kunci = U.acak(); this.n++; this._kabari(); if (batal) Router.segarkanDiam(true);
+      var self = this, uid = Sesi.uid, daftarBatal = [].concat(o.optimis ? o.optimis() || [] : []), batal = daftarBatal.length ? function () { daftarBatal.forEach(function (b) { if (typeof b === 'function') b(); }); } : null, kunci = U.acak(); this.n++; this._kabari(); if (batal) Router.segarkanDiam(true);
       var coba = function () {
-        return Promise.resolve(typeof o.isi === 'function' ? o.isi() : o.isi).then(function (isi) { return T(o.aksi, isi, { sesudah: o.sesudah, kunci: kunci, diam: true, lengkap: true }); }).then(function (res) { self.n--; self._kabari(); Router.segarkanDiam(true); if (o.sukses) { var s = typeof o.sukses === 'function' ? o.sukses(res.data) : o.sukses; if (s) W.CC.UI.toast(s.teks || s, 'sukses', s); } return res.data; },
+        return Promise.resolve(typeof o.isi === 'function' ? o.isi() : o.isi).then(function (isi) { if (uid !== Sesi.uid) throw basi(); return T(o.aksi, isi, { sesudah: o.sesudah, kunci: kunci, diam: true, lengkap: true }); }).then(function (res) { self.n--; self._kabari(); Router.segarkanDiam(true); if (o.sukses) { var s = typeof o.sukses === 'function' ? o.sukses(res.data) : o.sukses; if (s) W.CC.UI.toast(s.teks || s, 'sukses', s); } return res.data; },
           function (er) { if (er.code === 'JARINGAN' && !o.tanpaUlang) { self.n--; self._kabari(); return new Promise(function (ok, gagal) { W.CC.UI.toast((o.judul || 'Perubahan') + ' belum terkirim. ' + er.message, 'peringatan', { tetap: true, tombol: 'Coba lagi', klik: function () { self.n++; self._kabari(); coba().then(ok, gagal); }, tutup: function () { if (batal) batal(); Router.segarkanDiam(true); gagal(er); } }); }); }
             self.n--; self._kabari(); if (batal) { batal(); Router.segarkanDiam(true); } if (o.gagal && o.gagal(er) === true) throw er; if (er.code !== 'AUTH_REQUIRED') W.CC.UI.toast(er.message, 'bahaya', { tetap: true }); throw er; });
       }; var pr = coba(); pr.catch(function () { }); return pr;
@@ -138,15 +141,15 @@
 
   /* ---------- 4. Sesi ---------- */
   var Sesi = {
-    ada: false, uid: '', me: null, hak: {}, kon: {}, badge: {}, ingat: false, dept: {},
+    ada: false, gen: 0, uid: '', me: null, hak: {}, kon: {}, badge: {}, ingat: false, dept: {},
     _g: function () { return this.ingat ? LS : SS; },
     simpanToken: function (t) { this._g().set('qis_token', t); },
-    simpan: function (token, ingat) { this.ingat = !!ingat; API.token = token; this.simpanToken(token); this.ada = true; },
+    simpan: function (token, ingat) { if (!this.ada) this.gen++; this.ingat = !!ingat; API.token = token; this.simpanToken(token); this.ada = true; },
     muat: function () { var t = SS.get('qis_token'); this.ingat = false; if (!t) { t = LS.get('qis_token'); this.ingat = !!t; } if (!t) return false; API.token = t; this.ada = true; return true; },
-    terapkan: function (b) { this.me = b.me; this.uid = b.me.id; this.hak = b.hak; this.kon = b.kon; this.badge = b.badge; this.dept = b.dept; this._g().set('qis_boot', JSON.stringify(b)); },
+    terapkan: function (b) { if (this.uid && this.uid !== b.me.id) D.querySelectorAll('.toast').forEach(function (t) { t.remove(); }); this.google = b.google || ''; this.setup = b.perluSetup || ''; this.me = b.me; this.uid = b.me.id; this.hak = b.hak; this.kon = b.kon; this.badge = b.badge; this.dept = b.dept; this._g().set('qis_boot', JSON.stringify(b)); },
     bootLama: function () { try { return JSON.parse(this._g().get('qis_boot') || 'null'); } catch (e) { return null; } },
     boleh: function (f, h) { var x = this.hak[f] || ''; return (h || 'L').split('').some(function (c) { return x.indexOf(c) > -1; }); },
-    hapus: function () { Data.hapusSemua(); var id = this.uid; [LS, SS].forEach(function (s) { s.del('qis_token'); s.del('qis_boot'); }); LS.del('qis_pabrik_' + id); this.ada = false; this.me = null; this.hak = {}; API.token = ''; W.CC.St = {}; },
+    hapus: function () { this.gen++; Data.hapusSemua(); var id = this.uid; [LS, SS].forEach(function (s) { s.del('qis_token'); s.del('qis_boot'); }); LS.del('qis_pabrik_' + id); this.ada = false; this.me = null; this.hak = {}; API.token = ''; W.CC.St = {}; },
     berakhir: function (m) { if (!this.ada) return; this.hapus(); W.CC.masukLagi(m || 'Sesi berakhir. Silakan masuk lagi.'); },
     daftarKon: function (k) { return String(this.kon[k] || '').split('\n').map(function (b) { return b.split('|').map(function (x) { return x.trim(); }); }).filter(function (b) { return b[0]; }); }
   };
@@ -215,8 +218,8 @@
       this.semua().then(function (a) { a = a.filter(function (x) { return !x.galat; }); return a.reduce(function (p, x) { return p.then(function () { return self._satu(x); }); }, Promise.resolve()); }).catch(function () { }).then(function () { self.sibuk = false; self._kabari(); });
     },
     _satu: function (x) {
-      var self = this, foto = Promise.resolve(); if (x.foto && x.foto.length) foto = x.foto.reduce(function (p, f, i) { return p.then(function () { if (f.id) return; return T('berkas.unggah', { nama: f.nama, mime: f.mime, b64: f.b64, fitur: x.fitur || 'produksi' }, { diam: true, kunci: x.id + '-f' + i }).then(function (r) { x.foto[i] = { id: r.id, nama: r.nama }; return self.ubah(x); }); }); }, Promise.resolve());
-      return foto.then(function () { var isi = Object.assign({}, x.isi, { kunci: x.id, waktu: x.waktu }); if (x.foto) isi.foto = x.foto; return T(x.aksi, isi, { diam: true, kunci: x.id, sesudah: x.sesudah || [['pabrik.data', {}]] }); }).then(function () { return self.buang(x.id).then(function () { Router.segarkanDiam(); }); }, function (er) { if (er.code === 'JARINGAN' || er.code === 'SERVER_BUSY' || er.code === 'AUTH_REQUIRED') throw er; x.galat = er.message; return self.ubah(x).then(function () { W.CC.UI.toast('Laporan ditolak server: ' + er.message, 'bahaya', { tetap: true }); }); });
+      var self = this, foto = Promise.resolve(); if (x.uid !== Sesi.uid) return Promise.reject(basi()); if (x.foto && x.foto.length) foto = x.foto.reduce(function (p, f, i) { return p.then(function () { if (f.id) return; return T('berkas.unggah', { nama: f.nama, mime: f.mime, b64: f.b64, fitur: x.fitur || 'produksi' }, { diam: true, kunci: x.id + '-f' + i }).then(function (r) { x.foto[i] = { id: r.id, nama: r.nama }; return self.ubah(x); }); }); }, Promise.resolve());
+      return foto.then(function () { if (x.uid !== Sesi.uid) throw basi(); var isi = Object.assign({}, x.isi, { kunci: x.id, waktu: x.waktu }); if (x.foto) isi.foto = x.foto; return T(x.aksi, isi, { diam: true, kunci: x.id, sesudah: x.sesudah || [['pabrik.data', {}]] }); }).then(function () { return self.buang(x.id).then(function () { Router.segarkanDiam(); }); }, function (er) { if (er.code === 'JARINGAN' || er.code === 'SERVER_BUSY' || er.code === 'AUTH_REQUIRED') throw er; x.galat = er.message; return self.ubah(x).then(function () { W.CC.UI.toast('Laporan ditolak server: ' + er.message, 'bahaya', { tetap: true }); }); });
     }
   };
   W.addEventListener('online', function () { D.documentElement.classList.remove('offline'); Antre.kuras(); Data.basikan(); Router.segarkanDiam(); }); W.addEventListener('offline', function () { D.documentElement.classList.add('offline'); });
